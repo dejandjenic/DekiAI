@@ -8,6 +8,9 @@ A .NET 9 console application demonstrating AI agent capabilities with function c
 - 🌤️ Weather information retrieval (simulated)
 - 🧮 Mathematical calculations
 - 💻 System information queries
+- 📁 Directory and file system browsing
+- 📂 Directory creation and management
+- 📄 File content reading and viewing
 - 📝 Conversation history management
 - 🔗 Ollama API integration
 
@@ -42,8 +45,42 @@ The application is configured to connect to:
 
 To modify these settings, update the `OllamaConfiguration` in `Program.cs`.
 
+## How Tool Invocation Works
+
+DekiAI uses **natural language processing** to automatically detect when you need specific functionality and calls the appropriate tools. You don't need to use special commands or syntax - just ask naturally!
+
+### The Process
+
+1. **You ask a question** in natural language
+2. **AI analyzes your request** and determines which tools are needed
+3. **Tools are executed automatically** with the appropriate parameters
+4. **Results are processed** and returned in a conversational format
+
+### Tool Detection Keywords
+
+The AI recognizes these types of requests and maps them to tools:
+
+| **Request Type** | **Keywords/Phrases** | **Tool Called** |
+|------------------|---------------------|-----------------|
+| Weather queries | "weather", "temperature", "forecast", location names | `get_weather` |
+| Math problems | "calculate", "compute", "solve", numbers with operators | `calculate` |
+| Time requests | "time", "date", "when", "current time" | `get_system_info` |
+| System info | "memory", "CPU", "platform", "system", "processors" | `get_system_info` |
+| Directory listing | "list", "files", "directory", "folder", "contents" | `list_directory` |
+| Directory creation | "create", "make", "new folder", "mkdir", "directory" | `create_directory` |
+| File reading | "read", "show", "display", "content", "open file" | `read_file` |
+
 ## Available Functions
 
-The AI agent has access to the following functions:
+The AI agent has access to the following functions that can be invoked through natural language:
 
-### 1. Weather Information
+### 1. Weather Information (`get_weather`)
+
+**Purpose:** Get simulated weather data for any location
+
+**How to Invoke:**
+- Mention weather-related terms: "weather", "temperature", "forecast"
+- Include a location: city, country, or region
+- Optionally specify temperature unit
+
+**Natural Language Examples:**

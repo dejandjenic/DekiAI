@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.Json;
 using DekiAI.Models;
 using Microsoft.Extensions.Logging;
@@ -83,6 +84,87 @@ public class FunctionService : IFunctionService
                         Required = new List<string> { "info_type" }
                     }
                 }
+            },
+            new Tool
+            {
+                Function = new FunctionDefinition
+                {
+                    Name = "list_directory",
+                    Description = "List the contents of a directory on the file system",
+                    Parameters = new FunctionParameters
+                    {
+                        Properties = new Dictionary<string, ParameterProperty>
+                        {
+                            ["path"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The directory path to list (e.g., '/home/user', 'C:\\Users', '.' for current directory)"
+                            },
+                            ["show_hidden"] = new ParameterProperty
+                            {
+                                Type = "boolean",
+                                Description = "Whether to show hidden files and directories (default: false)"
+                            }
+                        },
+                        Required = new List<string> { "path" }
+                    }
+                }
+            },
+            new Tool
+            {
+                Function = new FunctionDefinition
+                {
+                    Name = "create_directory",
+                    Description = "Create a new directory on the file system",
+                    Parameters = new FunctionParameters
+                    {
+                        Properties = new Dictionary<string, ParameterProperty>
+                        {
+                            ["path"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The directory path to create (e.g., '/home/user/newfolder', 'C:\\Users\\newfolder')"
+                            },
+                            ["create_parents"] = new ParameterProperty
+                            {
+                                Type = "boolean",
+                                Description = "Whether to create parent directories if they don't exist (default: true)"
+                            }
+                        },
+                        Required = new List<string> { "path" }
+                    }
+                }
+            },
+            new Tool
+            {
+                Function = new FunctionDefinition
+                {
+                    Name = "read_file",
+                    Description = "Read and display the contents of a file from the file system",
+                    Parameters = new FunctionParameters
+                    {
+                        Properties = new Dictionary<string, ParameterProperty>
+                        {
+                            ["path"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The file path to read (e.g., '/home/user/file.txt', 'C:\\Users\\document.txt')"
+                            },
+                            ["max_size"] = new ParameterProperty
+                            {
+                                Type = "integer",
+                                Description = "Maximum file size to read in bytes (default: 10KB, max: 1MB for safety)"
+                            },
+                            ["encoding"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "Text encoding to use (default: 'utf-8')",
+                                Enum = new List<string> { "utf-8", "ascii", "utf-16", "utf-32" }
+                            }
+                        },
+                        Required = new List<string> { "path" }
+                    }
+                }
             }
         };
     }
@@ -100,6 +182,9 @@ public class FunctionService : IFunctionService
                 "get_weather" => await GetWeatherAsync(args),
                 "calculate" => await CalculateAsync(args),
                 "get_system_info" => await GetSystemInfoAsync(args),
+                "list_directory" => await ListDirectoryAsync(args),
+                "create_directory" => await CreateDirectoryAsync(args),
+                "read_file" => await ReadFileAsync(args),
                 _ => $"Unknown function: {functionName}"
             };
         }
@@ -221,5 +306,499 @@ public class FunctionService : IFunctionService
         }
 
         return double.Parse(expression);
+    }
+
+    private async Task<string> ListDirectoryAsync(Dictionary<string, JsonElement> args)
+    {
+        await Task.Delay(50); // Simulate processing
+
+        var path = args?.TryGetValue("path", out var pathElement) == true ? pathElement.GetString() ?? "." : ".";
+        var showHidden = args?.TryGetValue("show_hidden", out var hiddenElement) == true && hiddenElement.GetBoolean();
+
+        try
+        {
+            // Convert relative path to absolute path
+            var fullPath = Path.GetFullPath(path);
+
+            // Security check - prevent access to sensitive system directories
+            var restrictedPaths = new[]
+            {
+                "/etc/passwd", "/etc/shadow", "/root",
+                "C:\\Windows\\System32", "C:\\Windows\\SysWOW64"
+            };
+
+            if (restrictedPaths.Any(restricted => fullPath.StartsWith(restricted, StringComparison.OrdinalIgnoreCase)))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "Access to this directory is restricted",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Check if directory exists
+            if (!Directory.Exists(fullPath))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "Directory does not exist",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            var items = new List<object>();
+
+            // Get directories
+            var directories = Directory.GetDirectories(fullPath);
+            foreach (var dir in directories)
+            {
+                var dirInfo = new DirectoryInfo(dir);
+                var isHidden = (dirInfo.Attributes & FileAttributes.Hidden) == FileAttributes.Hidden;
+
+                if (!showHidden && isHidden)
+                    continue;
+
+                items.Add(new
+                {
+                    name = dirInfo.Name,
+                    type = "directory",
+                    full_path = dirInfo.FullName,
+                    is_hidden = isHidden,
+                    created = dirInfo.CreationTime,
+                    modified = dirInfo.LastWriteTime
+                });
+            }
+
+            // Get files
+            var files = Directory.GetFiles(fullPath);
+            foreach (var file in files)
+            {
+                var fileInfo = new FileInfo(file);
+                var isHidden = (fileInfo.Attributes & FileAttributes.Hidden) == FileAttributes.Hidden;
+
+                if (!showHidden && isHidden)
+                    continue;
+
+                items.Add(new
+                {
+                    name = fileInfo.Name,
+                    type = "file",
+                    full_path = fileInfo.FullName,
+                    size = fileInfo.Length,
+                    size_formatted = FormatFileSize(fileInfo.Length),
+                    is_hidden = isHidden,
+                    created = fileInfo.CreationTime,
+                    modified = fileInfo.LastWriteTime,
+                    extension = fileInfo.Extension
+                });
+            }
+
+            // Sort items: directories first, then files, both alphabetically
+            items = items.OrderBy(item => ((dynamic)item).type != "directory")
+                         .ThenBy(item => ((dynamic)item).name)
+                         .ToList();
+
+            return JsonSerializer.Serialize(new
+            {
+                path = fullPath,
+                item_count = items.Count,
+                directories_count = items.Count(item => ((dynamic)item).type == "directory"),
+                files_count = items.Count(item => ((dynamic)item).type == "file"),
+                show_hidden = showHidden,
+                items,
+                timestamp = DateTime.Now
+            });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Access denied to directory",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listing directory {Path}", path);
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = ex.Message,
+                timestamp = DateTime.Now
+            });
+        }
+    }
+
+    private static string FormatFileSize(long bytes)
+    {
+        string[] suffixes = { "B", "KB", "MB", "GB", "TB" };
+        int counter = 0;
+        decimal number = bytes;
+
+        while (Math.Round(number / 1024) >= 1)
+        {
+            number /= 1024;
+            counter++;
+        }
+
+        return $"{number:n1} {suffixes[counter]}";
+    }
+
+    private async Task<string> CreateDirectoryAsync(Dictionary<string, JsonElement> args)
+    {
+        await Task.Delay(50); // Simulate processing
+
+        var path = args?.TryGetValue("path", out var pathElement) == true ? pathElement.GetString() ?? "" : "";
+        var createParents = args?.TryGetValue("create_parents", out var parentsElement) != true || parentsElement.GetBoolean();
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = "Directory path is required",
+                timestamp = DateTime.Now
+            });
+        }
+
+        try
+        {
+            // Convert to absolute path
+            var fullPath = Path.GetFullPath(path);
+
+            // Security check - prevent creation in sensitive system directories
+            var restrictedPaths = new[]
+            {
+                "/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/root",
+                "C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)"
+            };
+
+            if (restrictedPaths.Any(restricted => fullPath.StartsWith(restricted, StringComparison.OrdinalIgnoreCase)))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "Cannot create directories in restricted system locations",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Check if directory already exists
+            if (Directory.Exists(fullPath))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    status = "already_exists",
+                    message = "Directory already exists",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Create the directory
+            if (createParents)
+            {
+                Directory.CreateDirectory(fullPath);
+            }
+            else
+            {
+                var parentDir = Path.GetDirectoryName(fullPath);
+                if (parentDir != null && !Directory.Exists(parentDir))
+                {
+                    return JsonSerializer.Serialize(new
+                    {
+                        path = fullPath,
+                        error = "Parent directory does not exist and create_parents is false",
+                        parent_directory = parentDir,
+                        timestamp = DateTime.Now
+                    });
+                }
+
+                Directory.CreateDirectory(fullPath);
+            }
+
+            // Verify creation was successful
+            if (Directory.Exists(fullPath))
+            {
+                var dirInfo = new DirectoryInfo(fullPath);
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    status = "created",
+                    message = "Directory created successfully",
+                    created_time = dirInfo.CreationTime,
+                    full_path = dirInfo.FullName,
+                    parent_directory = dirInfo.Parent?.FullName,
+                    timestamp = DateTime.Now
+                });
+            }
+            else
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "Directory creation failed for unknown reason",
+                    timestamp = DateTime.Now
+                });
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Access denied - insufficient permissions to create directory",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Parent directory path not found",
+                suggestion = "Try enabling create_parents option",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (PathTooLongException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Directory path is too long",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = $"Invalid path format: {ex.Message}",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error creating directory {Path}", path);
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = ex.Message,
+                timestamp = DateTime.Now
+            });
+        }
+    }
+
+    private async Task<string> ReadFileAsync(Dictionary<string, JsonElement> args)
+    {
+        await Task.Delay(50); // Simulate processing
+
+        var path = args?.TryGetValue("path", out var pathElement) == true ? pathElement.GetString() ?? "" : "";
+        var maxSize = args?.TryGetValue("max_size", out var sizeElement) == true ? sizeElement.GetInt32() : 10240; // Default 10KB
+        var encoding = args?.TryGetValue("encoding", out var encodingElement) == true ? encodingElement.GetString() ?? "utf-8" : "utf-8";
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = "File path is required",
+                timestamp = DateTime.Now
+            });
+        }
+
+        // Limit maximum file size for safety (1MB max)
+        if (maxSize > 1048576)
+        {
+            maxSize = 1048576;
+        }
+
+        try
+        {
+            // Convert to absolute path
+            var fullPath = Path.GetFullPath(path);
+
+            // Security check - prevent access to sensitive system files
+            var restrictedPaths = new[]
+            {
+                "/etc/passwd", "/etc/shadow", "/etc/sudoers", "/root/.ssh",
+                "C:\\Windows\\System32\\config", "C:\\Windows\\System32\\drivers\\etc\\hosts"
+            };
+
+            var restrictedExtensions = new[]
+            {
+                ".exe", ".dll", ".sys", ".bin", ".so", ".dylib"
+            };
+
+            if (restrictedPaths.Any(restricted => fullPath.StartsWith(restricted, StringComparison.OrdinalIgnoreCase)) ||
+                restrictedExtensions.Any(ext => fullPath.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "Access to this file type or location is restricted for security",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Check if file exists
+            if (!File.Exists(fullPath))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "File does not exist",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            var fileInfo = new FileInfo(fullPath);
+
+            // Check file size
+            if (fileInfo.Length > maxSize)
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = $"File size ({FormatFileSize(fileInfo.Length)}) exceeds maximum allowed size ({FormatFileSize(maxSize)})",
+                    file_size = fileInfo.Length,
+                    max_size = maxSize,
+                    suggestion = "Increase max_size parameter or use a smaller file",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Get encoding
+            System.Text.Encoding textEncoding;
+            try
+            {
+                textEncoding = encoding.ToLowerInvariant() switch
+                {
+                    "utf-8" => System.Text.Encoding.UTF8,
+                    "ascii" => System.Text.Encoding.ASCII,
+                    "utf-16" => System.Text.Encoding.Unicode,
+                    "utf-32" => System.Text.Encoding.UTF32,
+                    _ => System.Text.Encoding.UTF8
+                };
+            }
+            catch
+            {
+                textEncoding = System.Text.Encoding.UTF8;
+            }
+
+            // Read file content
+            string content;
+            try
+            {
+                var bytes = await File.ReadAllBytesAsync(fullPath);
+                content = textEncoding.GetString(bytes);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = $"Cannot read file: {ex.Message}",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Detect if file might be binary by checking for null bytes
+            var isBinary = content.Contains('\0');
+
+            if (isBinary)
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    file_info = new
+                    {
+                        name = fileInfo.Name,
+                        size = fileInfo.Length,
+                        size_formatted = FormatFileSize(fileInfo.Length),
+                        extension = fileInfo.Extension,
+                        created = fileInfo.CreationTime,
+                        modified = fileInfo.LastWriteTime
+                    },
+                    content_type = "binary",
+                    warning = "File appears to contain binary data and cannot be displayed as text",
+                    encoding_used = encoding,
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Count lines for text files
+            var lines = content.Split('\n').Length;
+            var characters = content.Length;
+
+            return JsonSerializer.Serialize(new
+            {
+                path = fullPath,
+                file_info = new
+                {
+                    name = fileInfo.Name,
+                    size = fileInfo.Length,
+                    size_formatted = FormatFileSize(fileInfo.Length),
+                    extension = fileInfo.Extension,
+                    created = fileInfo.CreationTime,
+                    modified = fileInfo.LastWriteTime,
+                    lines = lines,
+                    characters = characters
+                },
+                content_type = "text",
+                encoding_used = encoding,
+                content = content,
+                timestamp = DateTime.Now
+            });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Access denied - insufficient permissions to read file",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (FileNotFoundException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "File not found",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Directory not found",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (PathTooLongException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "File path is too long",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error reading file {Path}", path);
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = ex.Message,
+                timestamp = DateTime.Now
+            });
+        }
     }
 }
