@@ -10,7 +10,7 @@ A .NET 9 console application demonstrating AI agent capabilities with function c
 - 💻 System information queries
 - 📁 Directory and file system browsing
 - 📂 Directory creation and management
-- 📄 File content reading and viewing
+- 📄 File content reading, writing, and viewing
 - 📝 Conversation history management
 - 🔗 Ollama API integration
 

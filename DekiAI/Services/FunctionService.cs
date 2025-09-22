@@ -139,6 +139,42 @@ public class FunctionService : IFunctionService
             {
                 Function = new FunctionDefinition
                 {
+                    Name = "write_file",
+                    Description = "Write contents to a file on the file system",
+                    Parameters = new FunctionParameters
+                    {
+                        Properties = new Dictionary<string, ParameterProperty>
+                        {
+                            ["path"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The file path to write (e.g., '/home/user/file.txt', 'C:\\Users\\document.txt')"
+                            },
+                            ["content"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The content to write to the file"
+                            },
+                            ["encoding"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "Text encoding to use (default: 'utf-8')",
+                                Enum = new List<string> { "utf-8", "ascii", "utf-16", "utf-32" }
+                            },
+                            ["append"] = new ParameterProperty
+                            {
+                                Type = "boolean",
+                                Description = "Whether to append content instead of overwriting (default: false)"
+                            }
+                        },
+                        Required = new List<string> { "path", "content" }
+                    }
+                }
+            },
+            new Tool
+            {
+                Function = new FunctionDefinition
+                {
                     Name = "read_file",
                     Description = "Read and display the contents of a file from the file system",
                     Parameters = new FunctionParameters
@@ -184,6 +220,7 @@ public class FunctionService : IFunctionService
                 "get_system_info" => await GetSystemInfoAsync(args),
                 "list_directory" => await ListDirectoryAsync(args),
                 "create_directory" => await CreateDirectoryAsync(args),
+                "write_file" => await WriteFileAsync(args),
                 "read_file" => await ReadFileAsync(args),
                 _ => $"Unknown function: {functionName}"
             };
@@ -793,6 +830,161 @@ public class FunctionService : IFunctionService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error reading file {Path}", path);
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = ex.Message,
+                timestamp = DateTime.Now
+            });
+        }
+    }
+
+    private async Task<string> WriteFileAsync(Dictionary<string, JsonElement> args)
+    {
+        await Task.Delay(50); // Simulate processing
+
+        var path = args?.TryGetValue("path", out var pathElement) == true ? pathElement.GetString() ?? "" : "";
+        var content = args?.TryGetValue("content", out var contentElement) == true ? contentElement.GetString() ?? "" : "";
+        var encoding = args?.TryGetValue("encoding", out var encodingElement) == true ? encodingElement.GetString() ?? "utf-8" : "utf-8";
+        var append = args?.TryGetValue("append", out var appendElement) != true || appendElement.GetBoolean();
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = "File path is required",
+                timestamp = DateTime.Now
+            });
+        }
+
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = "Content is required",
+                timestamp = DateTime.Now
+            });
+        }
+
+        try
+        {
+            // Convert to absolute path
+            var fullPath = Path.GetFullPath(path);
+
+            // Security check - prevent creation in sensitive system directories
+            var restrictedPaths = new[]
+            {
+                "/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/root",
+                "C:\\Windows\\System32\\config", "C:\\Windows\\System32\\drivers\\etc\\hosts"
+            };
+
+            if (restrictedPaths.Any(restricted => fullPath.StartsWith(restricted, StringComparison.OrdinalIgnoreCase)))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "Access to this file type or location is restricted for security",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Check if directory exists
+            var directory = Path.GetDirectoryName(fullPath);
+            if (!Directory.Exists(directory))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "Parent directory does not exist",
+                    parent_directory = directory,
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Check for existing file and append option
+            var fileInfo = new FileInfo(fullPath);
+            if (fileInfo.Exists && !append)
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    path = fullPath,
+                    error = "File already exists",
+                    message = "Use append parameter to update content instead of overwriting",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Get encoding
+            System.Text.Encoding textEncoding;
+            try
+            {
+                textEncoding = encoding.ToLowerInvariant() switch
+                {
+                    "utf-8" => System.Text.Encoding.UTF8,
+                    "ascii" => System.Text.Encoding.ASCII,
+                    "utf-16" => System.Text.Encoding.Unicode,
+                    "utf-32" => System.Text.Encoding.UTF32,
+                    _ => System.Text.Encoding.UTF8
+                };
+            }
+            catch
+            {
+                textEncoding = System.Text.Encoding.UTF8;
+            }
+
+            // Write file content
+            byte[] bytes = textEncoding.GetBytes(content);
+            await File.WriteAllBytesAsync(fullPath, bytes);
+
+            return JsonSerializer.Serialize(new
+            {
+                path = fullPath,
+                status = "created",
+                message = $"File created successfully with content: {content}",
+                created_time = DateTime.Now,
+                timestamp = DateTime.Now
+            });
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Access denied - insufficient permissions to create file",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "Parent directory not found",
+                suggestion = "Check parent directory existence or use create_parents parameter",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (PathTooLongException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = "File path is too long",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                path,
+                error = $"Invalid path format: {ex.Message}",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error writing file {Path}", path);
             return JsonSerializer.Serialize(new
             {
                 path,
