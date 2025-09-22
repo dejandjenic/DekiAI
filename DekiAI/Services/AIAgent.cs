@@ -10,27 +10,60 @@ public class AIAgent
 {
     private readonly IOllamaService _ollamaService;
     private readonly IFunctionService _functionService;
+    private readonly IAttachmentService _attachmentService;
     private readonly ILogger<AIAgent> _logger;
     private readonly List<Message> _conversationHistory;
 
-    public AIAgent(IOllamaService ollamaService, IFunctionService functionService, ILogger<AIAgent> logger)
+    public AIAgent(IOllamaService ollamaService, IFunctionService functionService, IAttachmentService attachmentService, ILogger<AIAgent> logger)
     {
         _ollamaService = ollamaService;
         _functionService = functionService;
+        _attachmentService = attachmentService;
         _logger = logger;
         _conversationHistory = new List<Message>();
     }
 
     public async Task<string> ProcessMessageAsync(string userMessage)
     {
-        _logger.LogInformation("Processing user message: {Message}", userMessage);
+        return await ProcessMessageWithAttachmentsAsync(userMessage, null);
+    }
 
-        // Add user message to conversation history
-        _conversationHistory.Add(new Message
+    public async Task<string> ProcessMessageWithAttachmentsAsync(string userMessage, IEnumerable<string>? filePaths)
+    {
+        _logger.LogInformation("Processing user message with attachments: {Message}, Files: {FileCount}", 
+            userMessage, filePaths?.Count() ?? 0);
+
+        // Process attachments if provided
+        List<Attachment>? attachments = null;
+        if (filePaths?.Any() == true)
+        {
+            try
+            {
+                attachments = await _attachmentService.ProcessMultipleFileAttachmentsAsync(filePaths);
+                _logger.LogInformation("Successfully processed {Count} attachments", attachments.Count);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to process file attachments");
+                return $"Error processing file attachments: {ex.Message}";
+            }
+        }
+
+        // Combine user message with attachment content
+        var combinedContent = userMessage;
+        if (attachments?.Any() == true)
+        {
+            combinedContent += _attachmentService.FormatAttachmentsForChat(attachments);
+        }
+
+        // Add user message with attachments to conversation history
+        var userMessageObj = new Message
         {
             Role = "user",
-            Content = userMessage
-        });
+            Content = combinedContent,
+            Attachments = attachments
+        };
+        _conversationHistory.Add(userMessageObj);
 
         var availableFunctions = _functionService.GetAvailableFunctions();
         var maxIterations = 5; // Prevent infinite loops
@@ -122,6 +155,11 @@ public class AIAgent
         return "I've reached the maximum number of processing iterations. Please try rephrasing your request.";
     }
 
+    public async Task<string> AttachFilesAndProcessAsync(string userMessage, params string[] filePaths)
+    {
+        return await ProcessMessageWithAttachmentsAsync(userMessage, filePaths);
+    }
+
     public void ClearConversation()
     {
         _conversationHistory.Clear();
@@ -142,7 +180,7 @@ public class AIAgent
             return "Warning: The specified model might not be available on the Ollama server.";
         }
 
-        return "AI Agent initialized successfully! I can help you with weather information, calculations, and system information. What would you like to know?";
+        return "AI Agent initialized successfully! I can help you with weather information, calculations, system information, and file attachments. What would you like to know?";
     }
 
     private FunctionCallMatch? TryParseFunctionCallFromText(string content)

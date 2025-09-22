@@ -28,6 +28,19 @@ public class Message
 
     [JsonPropertyName("tool_calls")]
     public List<ToolCall>? ToolCalls { get; set; }
+
+    [JsonIgnore]
+    public List<Attachment>? Attachments { get; set; }
+}
+
+public class Attachment
+{
+    public string FilePath { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public string Content { get; set; } = string.Empty;
+    public string ContentType { get; set; } = string.Empty;
+    public long FileSize { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.Now;
 }
 
 public class Tool
