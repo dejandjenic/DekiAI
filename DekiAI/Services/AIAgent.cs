@@ -11,16 +11,34 @@ public class AIAgent
     private readonly IOllamaService _ollamaService;
     private readonly IFunctionService _functionService;
     private readonly IAttachmentService _attachmentService;
+    private readonly OllamaConfiguration _config;
     private readonly ILogger<AIAgent> _logger;
     private readonly List<Message> _conversationHistory;
 
-    public AIAgent(IOllamaService ollamaService, IFunctionService functionService, IAttachmentService attachmentService, ILogger<AIAgent> logger)
+    public AIAgent(IOllamaService ollamaService, IFunctionService functionService, IAttachmentService attachmentService, OllamaConfiguration config, ILogger<AIAgent> logger)
     {
         _ollamaService = ollamaService;
         _functionService = functionService;
         _attachmentService = attachmentService;
+        _config = config;
         _logger = logger;
         _conversationHistory = new List<Message>();
+        
+        // Initialize with system message
+        InitializeSystemMessage();
+    }
+
+    private void InitializeSystemMessage()
+    {
+        if (!string.IsNullOrWhiteSpace(_config.SystemMessage))
+        {
+            _conversationHistory.Add(new Message
+            {
+                Role = "system",
+                Content = _config.SystemMessage
+            });
+            _logger.LogDebug("System message initialized");
+        }
     }
 
     public async Task<string> ProcessMessageAsync(string userMessage)
@@ -66,8 +84,9 @@ public class AIAgent
         _conversationHistory.Add(userMessageObj);
 
         var availableFunctions = _functionService.GetAvailableFunctions();
-        var maxIterations = 5; // Prevent infinite loops
+        var maxIterations = 10; // Increased from 5 to allow more complex multi-step operations
         var iteration = 0;
+        var hasExecutedFunctions = false; // Track if we've executed any functions
 
         while (iteration < maxIterations)
         {
@@ -87,6 +106,7 @@ public class AIAgent
                 // Check if AI wants to call functions
                 if (response.Message.ToolCalls?.Any() == true)
                 {
+                    hasExecutedFunctions = true;
                     _logger.LogInformation("AI requested {Count} function calls", response.Message.ToolCalls.Count);
 
                     // Execute each function call
@@ -116,6 +136,7 @@ public class AIAgent
                 var functionCallMatch = TryParseFunctionCallFromText(response.Message.Content);
                 if (functionCallMatch != null)
                 {
+                    hasExecutedFunctions = true;
                     _logger.LogInformation("Detected function call in text response: {FunctionName}", functionCallMatch.FunctionName);
 
                     var functionResult = await _functionService.ExecuteFunctionAsync(
@@ -129,7 +150,7 @@ public class AIAgent
                     _conversationHistory.Add(new Message
                     {
                         Role = "assistant",
-                        Content = $"I'll get the {functionCallMatch.FunctionName} information for you."
+                        Content = $"I'll execute the {functionCallMatch.FunctionName} function for you."
                     });
 
                     _conversationHistory.Add(new Message
@@ -139,6 +160,22 @@ public class AIAgent
                     });
 
                     // Continue the conversation with function results
+                    continue;
+                }
+
+                // If this is just explanatory text and we haven't executed functions yet,
+                // prompt the agent to take action
+                if (!hasExecutedFunctions && iteration <= 3)
+                {
+                    var actionPrompt = "Please use the available functions to actually implement the requested changes. Don't just provide explanations - execute the necessary function calls to complete the task.";
+                    
+                    _conversationHistory.Add(new Message
+                    {
+                        Role = "user",
+                        Content = actionPrompt
+                    });
+                    
+                    _logger.LogInformation("Prompting agent to take action instead of providing explanations");
                     continue;
                 }
 
@@ -164,6 +201,9 @@ public class AIAgent
     {
         _conversationHistory.Clear();
         _logger.LogInformation("Conversation history cleared");
+        
+        // Re-initialize system message after clearing
+        InitializeSystemMessage();
     }
 
     public List<Message> GetConversationHistory()
