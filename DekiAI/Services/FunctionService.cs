@@ -1,5 +1,7 @@
 using System.Linq;
 using System.Text.Json;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using DekiAI.Models;
 using Microsoft.Extensions.Logging;
 
@@ -201,6 +203,104 @@ public class FunctionService : IFunctionService
                         Required = new List<string> { "path" }
                     }
                 }
+            },
+            new Tool
+            {
+                Function = new FunctionDefinition
+                {
+                    Name = "run_shell_command",
+                    Description = "Execute a shell command and return its output. Use with caution - only for safe, non-destructive commands.",
+                    Parameters = new FunctionParameters
+                    {
+                        Properties = new Dictionary<string, ParameterProperty>
+                        {
+                            ["command"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The shell command to execute (e.g., 'ls -la', 'pwd', 'echo Hello'). Avoid destructive operations."
+                            },
+                            ["working_directory"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "Working directory to execute the command in (default: current directory)"
+                            },
+                            ["timeout_seconds"] = new ParameterProperty
+                            {
+                                Type = "integer",
+                                Description = "Maximum time to wait for command completion in seconds (default: 30, max: 300)"
+                            },
+                            ["capture_error"] = new ParameterProperty
+                            {
+                                Type = "boolean",
+                                Description = "Whether to capture error output along with standard output (default: true)"
+                            }
+                        },
+                        Required = new List<string> { "command" }
+                    }
+                }
+            },
+            new Tool
+            {
+                Function = new FunctionDefinition
+                {
+                    Name = "create_dotnet_project",
+                    Description = "Create a new .NET project using dotnet CLI templates (console, web, library, etc.)",
+                    Parameters = new FunctionParameters
+                    {
+                        Properties = new Dictionary<string, ParameterProperty>
+                        {
+                            ["template"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The project template to use",
+                                Enum = new List<string> 
+                                { 
+                                    "console", "classlib", "web", "webapi", "mvc", "webapp", "blazorserver", 
+                                    "blazorwasm", "razor", "worker", "mstest", "nunit", "xunit", "sln", 
+                                    "gitignore", "nugetconfig", "tool-manifest", "wpf", "winforms", "maui"
+                                }
+                            },
+                            ["name"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The name of the project/solution (e.g., 'MyApp', 'MyLibrary')"
+                            },
+                            ["output_path"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "The output directory where to create the project (default: current directory)"
+                            },
+                            ["framework"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "Target framework version (e.g., 'net8.0', 'net9.0', 'netstandard2.1')"
+                            },
+                            ["language"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "Programming language to use",
+                                Enum = new List<string> { "C#", "VB", "F#" }
+                            },
+                            ["use_program_main"] = new ParameterProperty
+                            {
+                                Type = "boolean",
+                                Description = "Use traditional Program.Main instead of top-level statements (default: false)"
+                            },
+                            ["nullable"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "Configure nullable reference types",
+                                Enum = new List<string> { "enable", "disable", "warnings", "annotations" }
+                            },
+                            ["add_packages"] = new ParameterProperty
+                            {
+                                Type = "string",
+                                Description = "Comma-separated list of NuGet packages to add after creation (e.g., 'Newtonsoft.Json,Microsoft.EntityFrameworkCore')"
+                            }
+                        },
+                        Required = new List<string> { "template", "name" }
+                    }
+                }
             }
         };
     }
@@ -222,6 +322,8 @@ public class FunctionService : IFunctionService
                 "create_directory" => await CreateDirectoryAsync(args),
                 "write_file" => await WriteFileAsync(args),
                 "read_file" => await ReadFileAsync(args),
+                "run_shell_command" => await RunShellCommandAsync(args),
+                "create_dotnet_project" => await CreateDotNetProjectAsync(args),
                 _ => $"Unknown function: {functionName}"
             };
         }
@@ -989,6 +1091,476 @@ public class FunctionService : IFunctionService
             {
                 path,
                 error = ex.Message,
+                timestamp = DateTime.Now
+            });
+        }
+    }
+
+    private async Task<string> RunShellCommandAsync(Dictionary<string, JsonElement> args)
+    {
+        var command = args?.TryGetValue("command", out var commandElement) == true ? commandElement.GetString() ?? "" : "";
+        var workingDirectory = args?.TryGetValue("working_directory", out var dirElement) == true ? dirElement.GetString() ?? Environment.CurrentDirectory : Environment.CurrentDirectory;
+        var timeoutSeconds = args?.TryGetValue("timeout_seconds", out var timeoutElement) == true ? Math.Min(timeoutElement.GetInt32(), 300) : 30; // Max 5 minutes
+        var captureError = args?.TryGetValue("capture_error", out var errorElement) != true || errorElement.GetBoolean();
+
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = "Command is required",
+                timestamp = DateTime.Now
+            });
+        }
+
+        // Security checks - block dangerous commands
+        var dangerousCommands = new[]
+        {
+            "rm -rf", "del /f", "format", "fdisk", "mkfs", "dd if=", ":(){ :|:& };:", // Destructive commands
+            "sudo rm", "sudo dd", "sudo mkfs", "sudo fdisk", // Destructive sudo commands  
+            "chmod 777", "chmod -R 777", "chown -R", // Permission changes
+            "curl", "wget", "nc ", "netcat", "telnet", "ssh", "scp", "rsync", // Network commands
+            "systemctl", "service ", "killall", "pkill", "kill -9", // System control
+            "> /dev/", "| dd", "| sudo", "| rm", // Dangerous pipes/redirects
+            "eval", "exec", "source", "bash -c", "sh -c", // Code execution
+            "crontab", "at ", "nohup", "screen", "tmux" // Background execution
+        };
+
+        var lowerCommand = command.ToLower();
+        if (dangerousCommands.Any(dangerous => lowerCommand.Contains(dangerous)))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                command,
+                error = "Command blocked for security reasons",
+                blocked_patterns = dangerousCommands.Where(dangerous => lowerCommand.Contains(dangerous)).ToArray(),
+                message = "This command contains potentially dangerous operations and has been blocked",
+                timestamp = DateTime.Now
+            });
+        }
+
+        // Additional check for suspicious patterns
+        var suspiciousPatterns = new[] { "--force", "-f", "/dev/", "/etc/passwd", "/etc/shadow", ">;", "||", "&&" };
+        var suspiciousFound = suspiciousPatterns.Where(pattern => lowerCommand.Contains(pattern)).ToArray();
+        
+        if (suspiciousFound.Any())
+        {
+            _logger.LogWarning("Suspicious command detected: {Command}, patterns: {Patterns}", command, suspiciousFound);
+        }
+
+        try
+        {
+            // Validate working directory
+            if (!Directory.Exists(workingDirectory))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    command,
+                    working_directory = workingDirectory,
+                    error = "Working directory does not exist",
+                    timestamp = DateTime.Now
+                });
+            }
+
+            var startInfo = new ProcessStartInfo();
+
+            // Determine shell based on OS
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                startInfo.FileName = "cmd.exe";
+                startInfo.Arguments = $"/C \"{command}\"";
+            }
+            else
+            {
+                startInfo.FileName = "/bin/bash";
+                startInfo.Arguments = $"-c \"{command.Replace("\"", "\\\"")}\"";
+            }
+
+            startInfo.WorkingDirectory = workingDirectory;
+            startInfo.RedirectStandardOutput = true;
+            startInfo.RedirectStandardError = captureError;
+            startInfo.UseShellExecute = false;
+            startInfo.CreateNoWindow = true;
+
+            var process = new Process { StartInfo = startInfo };
+            var outputBuilder = new System.Text.StringBuilder();
+            var errorBuilder = new System.Text.StringBuilder();
+
+            // Set up async output reading
+            process.OutputDataReceived += (sender, e) =>
+            {
+                if (!string.IsNullOrEmpty(e.Data))
+                    outputBuilder.AppendLine(e.Data);
+            };
+
+            if (captureError)
+            {
+                process.ErrorDataReceived += (sender, e) =>
+                {
+                    if (!string.IsNullOrEmpty(e.Data))
+                        errorBuilder.AppendLine(e.Data);
+                };
+            }
+
+            var startTime = DateTime.Now;
+            process.Start();
+
+            // Begin async reading
+            process.BeginOutputReadLine();
+            if (captureError)
+                process.BeginErrorReadLine();
+
+            // Wait for completion with timeout
+            var completed = await Task.Run(() => process.WaitForExit(timeoutSeconds * 1000));
+            var endTime = DateTime.Now;
+            var executionTime = endTime - startTime;
+
+            if (!completed)
+            {
+                try
+                {
+                    process.Kill(true); // Kill entire process tree
+                    await Task.Delay(1000); // Give it time to clean up
+                }
+                catch (Exception killEx)
+                {
+                    _logger.LogWarning(killEx, "Failed to kill timed-out process for command: {Command}", command);
+                }
+
+                return JsonSerializer.Serialize(new
+                {
+                    command,
+                    working_directory = workingDirectory,
+                    error = "Command timed out",
+                    timeout_seconds = timeoutSeconds,
+                    execution_time_seconds = executionTime.TotalSeconds,
+                    timestamp = DateTime.Now
+                });
+            }
+
+            var exitCode = process.ExitCode;
+            var standardOutput = outputBuilder.ToString().Trim();
+            var standardError = errorBuilder.ToString().Trim();
+
+            _logger.LogInformation("Command executed: {Command}, Exit Code: {ExitCode}, Duration: {Duration}ms", 
+                command, exitCode, executionTime.TotalMilliseconds);
+
+            // Prepare result
+            var result = new
+            {
+                command,
+                working_directory = workingDirectory,
+                exit_code = exitCode,
+                success = exitCode == 0,
+                execution_time_seconds = Math.Round(executionTime.TotalSeconds, 2),
+                output = new
+                {
+                    stdout = string.IsNullOrEmpty(standardOutput) ? null : standardOutput,
+                    stderr = captureError && !string.IsNullOrEmpty(standardError) ? standardError : null,
+                    combined = captureError && !string.IsNullOrEmpty(standardError) 
+                        ? $"{standardOutput}\n--- STDERR ---\n{standardError}".Trim() 
+                        : standardOutput
+                },
+                metadata = new
+                {
+                    platform = RuntimeInformation.OSDescription,
+                    shell = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "cmd.exe" : "/bin/bash",
+                    timeout_seconds = timeoutSeconds,
+                    capture_error = captureError
+                },
+                timestamp = DateTime.Now
+            };
+
+            return JsonSerializer.Serialize(result);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                command,
+                working_directory = workingDirectory,
+                error = "Access denied - insufficient permissions to execute command",
+                timestamp = DateTime.Now
+            });
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                command,
+                working_directory = workingDirectory,
+                error = $"Failed to start process: {ex.Message}",
+                error_code = ex.NativeErrorCode,
+                timestamp = DateTime.Now
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error executing shell command: {Command}", command);
+            return JsonSerializer.Serialize(new
+            {
+                command,
+                working_directory = workingDirectory,
+                error = ex.Message,
+                exception_type = ex.GetType().Name,
+                timestamp = DateTime.Now
+            });
+        }
+    }
+
+    private async Task<string> CreateDotNetProjectAsync(Dictionary<string, JsonElement> args)
+    {
+        var template = args?.TryGetValue("template", out var templateElement) == true ? templateElement.GetString() ?? "" : "";
+        var name = args?.TryGetValue("name", out var nameElement) == true ? nameElement.GetString() ?? "" : "";
+        var outputPath = args?.TryGetValue("output_path", out var outputElement) == true ? outputElement.GetString() ?? Environment.CurrentDirectory : Environment.CurrentDirectory;
+        var framework = args?.TryGetValue("framework", out var frameworkElement) == true ? frameworkElement.GetString() ?? "" : "";
+        var language = args?.TryGetValue("language", out var languageElement) == true ? languageElement.GetString() ?? "" : "";
+        var useProgramMain = args?.TryGetValue("use_program_main", out var programMainElement) == true && programMainElement.GetBoolean();
+        var nullable = args?.TryGetValue("nullable", out var nullableElement) == true ? nullableElement.GetString() ?? "" : "";
+        var addPackages = args?.TryGetValue("add_packages", out var packagesElement) == true ? packagesElement.GetString() ?? "" : "";
+
+        if (string.IsNullOrWhiteSpace(template) || string.IsNullOrWhiteSpace(name))
+        {
+            return JsonSerializer.Serialize(new
+            {
+                error = "Template and name are required",
+                available_templates = new[]
+                {
+                    "console - Console application",
+                    "classlib - Class library",
+                    "web - ASP.NET Core Web App",
+                    "webapi - ASP.NET Core Web API",
+                    "mvc - ASP.NET Core MVC",
+                    "webapp - ASP.NET Core Web App with Razor Pages",
+                    "blazorserver - Blazor Server App",
+                    "blazorwasm - Blazor WebAssembly App",
+                    "worker - Worker Service",
+                    "mstest - MSTest Unit Test Project",
+                    "nunit - NUnit Test Project",
+                    "xunit - xUnit Test Project",
+                    "sln - Solution file",
+                    "wpf - WPF Application",
+                    "winforms - Windows Forms App",
+                    "maui - .NET MAUI App"
+                },
+                timestamp = DateTime.Now
+            });
+        }
+
+        try
+        {
+            // Validate template name
+            var validTemplates = new[]
+            {
+                "console", "classlib", "web", "webapi", "mvc", "webapp", "blazorserver",
+                "blazorwasm", "razor", "worker", "mstest", "nunit", "xunit", "sln",
+                "gitignore", "nugetconfig", "tool-manifest", "wpf", "winforms", "maui"
+            };
+
+            if (!validTemplates.Contains(template.ToLowerInvariant()))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    error = $"Unknown template '{template}'",
+                    available_templates = validTemplates,
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Convert output path to absolute path and validate
+            outputPath = Path.GetFullPath(outputPath);
+
+            // Security check - prevent creation in sensitive system directories
+            var restrictedPaths = new[]
+            {
+                "/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/root",
+                "C:\\Windows", "C:\\Program Files", "C:\\Program Files (x86)"
+            };
+
+            if (restrictedPaths.Any(restricted => outputPath.StartsWith(restricted, StringComparison.OrdinalIgnoreCase)))
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    error = "Cannot create projects in restricted system locations",
+                    restricted_paths = restrictedPaths,
+                    timestamp = DateTime.Now
+                });
+            }
+
+            // Ensure output directory exists
+            if (!Directory.Exists(outputPath))
+            {
+                try
+                {
+                    Directory.CreateDirectory(outputPath);
+                    _logger.LogInformation("Created output directory: {OutputPath}", outputPath);
+                }
+                catch (Exception ex)
+                {
+                    return JsonSerializer.Serialize(new
+                    {
+                        error = $"Failed to create output directory: {ex.Message}",
+                        output_path = outputPath,
+                        timestamp = DateTime.Now
+                    });
+                }
+            }
+
+            // Build the dotnet new command
+            var commandArgs = new List<string>
+            {
+                "dotnet",
+                "new",
+                template,
+                "-n", $"\"{name}\""
+            };
+
+            // Add output path if different from current directory
+            var projectPath = Path.Combine(outputPath, name);
+            if (!string.Equals(outputPath, Environment.CurrentDirectory, StringComparison.OrdinalIgnoreCase))
+            {
+                commandArgs.AddRange(["-o", $"\"{projectPath}\""]);
+            }
+
+            // Add framework if specified
+            if (!string.IsNullOrWhiteSpace(framework))
+            {
+                commandArgs.AddRange(["-f", framework]);
+            }
+
+            // Add language if specified
+            if (!string.IsNullOrWhiteSpace(language))
+            {
+                commandArgs.AddRange(["--language", language]);
+            }
+
+            // Add program main flag if specified
+            if (useProgramMain)
+            {
+                commandArgs.Add("--use-program-main");
+            }
+
+            // Add nullable configuration if specified
+            if (!string.IsNullOrWhiteSpace(nullable))
+            {
+                commandArgs.AddRange(["--nullable", nullable]);
+            }
+
+            var command = string.Join(" ", commandArgs);
+
+            _logger.LogInformation("Creating .NET project with command: {Command}", command);
+
+            // Execute the dotnet new command
+            var createResult = await RunShellCommandAsync(new Dictionary<string, JsonElement>
+            {
+                ["command"] = JsonSerializer.SerializeToElement(command),
+                ["working_directory"] = JsonSerializer.SerializeToElement(outputPath),
+                ["timeout_seconds"] = JsonSerializer.SerializeToElement(120),
+                ["capture_error"] = JsonSerializer.SerializeToElement(true)
+            });
+
+            var createResultObj = JsonSerializer.Deserialize<JsonElement>(createResult);
+            
+            // Check if project creation was successful
+            if (createResultObj.TryGetProperty("success", out var successElement) && !successElement.GetBoolean())
+            {
+                return JsonSerializer.Serialize(new
+                {
+                    error = "Failed to create .NET project",
+                    command,
+                    dotnet_output = createResultObj,
+                    timestamp = DateTime.Now
+                });
+            }
+
+            var createdFiles = new List<string>();
+            var projectDirectory = projectPath;
+
+            // Check if project was created and get file list
+            if (Directory.Exists(projectDirectory))
+            {
+                createdFiles.AddRange(Directory.GetFiles(projectDirectory, "*", SearchOption.AllDirectories)
+                    .Select(f => Path.GetRelativePath(outputPath, f)));
+            }
+
+            var response = new
+            {
+                status = "success",
+                message = $".NET {template} project '{name}' created successfully",
+                project_info = new
+                {
+                    name,
+                    template,
+                    framework = framework ?? "default",
+                    language = language ?? "C#",
+                    output_path = outputPath,
+                    project_directory = projectDirectory,
+                    use_program_main = useProgramMain,
+                    nullable_enabled = nullable ?? "default"
+                },
+                created_files = createdFiles,
+                dotnet_command_result = createResultObj,
+                timestamp = DateTime.Now
+            };
+
+            // Add NuGet packages if specified
+            if (!string.IsNullOrWhiteSpace(addPackages))
+            {
+                var packages = addPackages.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                                          .Select(pkg => pkg.Trim())
+                                          .Where(pkg => !string.IsNullOrWhiteSpace(pkg))
+                                          .ToList();
+
+                var packageResults = new List<object>();
+
+                foreach (var package in packages)
+                {
+                    var addPackageCommand = $"dotnet add package {package}";
+                    
+                    _logger.LogInformation("Adding package {Package} to project", package);
+
+                    var packageResult = await RunShellCommandAsync(new Dictionary<string, JsonElement>
+                    {
+                        ["command"] = JsonSerializer.SerializeToElement(addPackageCommand),
+                        ["working_directory"] = JsonSerializer.SerializeToElement(projectDirectory),
+                        ["timeout_seconds"] = JsonSerializer.SerializeToElement(60),
+                        ["capture_error"] = JsonSerializer.SerializeToElement(true)
+                    });
+
+                    var packageResultObj = JsonSerializer.Deserialize<JsonElement>(packageResult);
+                    var packageSuccess = packageResultObj.TryGetProperty("success", out var pkgSuccessElement) && pkgSuccessElement.GetBoolean();
+
+                    packageResults.Add(new
+                    {
+                        package_name = package,
+                        success = packageSuccess,
+                        command = addPackageCommand,
+                        result = packageResultObj
+                    });
+                }
+
+                return JsonSerializer.Serialize(new
+                {
+                    response.status,
+                    response.message,
+                    response.project_info,
+                    response.created_files,
+                    response.dotnet_command_result,
+                    packages_added = packageResults,
+                    response.timestamp
+                });
+            }
+
+            return JsonSerializer.Serialize(response);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error creating .NET project {Name} with template {Template}", name, template);
+            return JsonSerializer.Serialize(new
+            {
+                error = ex.Message,
+                template,
+                name,
+                output_path = outputPath,
                 timestamp = DateTime.Now
             });
         }
