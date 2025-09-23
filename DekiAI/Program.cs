@@ -20,10 +20,10 @@ services.AddHttpClient<IOllamaService, OllamaService>();
 var config = new OllamaConfiguration
 {
     //BaseUrl = "http://192.168.2.123:11434",
-    ModelName = "mistral-nemo:12b",
+    //ModelName = "mistral-nemo:12b",
     BaseUrl = "http://localhost:11434",
-    //ModelName = "codestral:latest",
-    TimeoutSeconds = 60
+    ModelName = "devstral:latest",
+    //TimeoutSeconds = 120
 };
 services.AddSingleton(config);
 
